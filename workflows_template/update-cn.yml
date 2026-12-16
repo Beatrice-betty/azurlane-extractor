@@ -1,0 +1,157 @@
+name: Update Lua Scripts (CN Self-Hosted + Other Servers Upstream)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_cn:
+        description: "强制重新下载并反编译国服（忽略缓存）"
+        required: false
+        default: false
+        type: boolean
+      seed_cn:
+        description: "仅用当前官方 CDN 刷新国服增量 MD5 缓存（不反编译）"
+        required: false
+        default: false
+        type: boolean
+      sync_others:
+        description: "同时从上游同步 EN/JP/KR/TW"
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    # 每 15 分钟探测一次国服官方网关（无更新时约 3 秒退出）
+    - cron: "7,22,37,52 * * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-lua-scripts
+  cancel-in-progress: false
+
+jobs:
+  update-cn:
+    name: Update CN from Official CDN
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target Lua repo
+        uses: actions/checkout@v4
+        with:
+          path: target-repo
+          fetch-depth: 1
+
+      - name: Checkout azurlane-extractor
+        uses: actions/checkout@v4
+        with:
+          repository: Beatrice-betty/azurlane-extractor
+          path: extractor
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install extractor dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ./extractor
+
+      - name: Restore CN incremental MD5 cache
+        uses: actions/cache@v4
+        with:
+          path: cache/cn_state.json.gz
+          key: azl-cn-state-${{ github.run_id }}
+          restore-keys: |
+            azl-cn-state-
+
+      - name: Run CN incremental extraction (or auto-seed cache)
+        run: |
+          mkdir -p cache
+          STATE_FILE="./cache/cn_state.json.gz"
+          LOCAL_VER=$(cat ./target-repo/versions/CN.txt 2>/dev/null | tr -d '[:space:]' || true)
+          REMOTE_VER=$(azl-extractor check | python -c "import sys,json; print(json.load(sys.stdin)['version'])")
+          echo "Local CN version: ${LOCAL_VER:-<none>} | Remote CN version: ${REMOTE_VER}"
+
+          if [ "${{ github.event.inputs.seed_cn }}" = "true" ]; then
+            azl-extractor seed-cache --repo ./target-repo --state "$STATE_FILE"
+            exit 0
+          fi
+
+          # 首次无缓存且仓库版本已等于官方最新版本时，自动 seed 缓存（约 10 秒），避免无意义的 4.7 万文件全量冷反编译
+          if [ ! -f "$STATE_FILE" ] && [ "${{ github.event.inputs.force_cn }}" != "true" ] && [ -n "$LOCAL_VER" ] && [ "$LOCAL_VER" = "$REMOTE_VER" ]; then
+            echo "No MD5 cache found, and local CN version already matches remote (${REMOTE_VER}). Auto-seeding cache..."
+            azl-extractor seed-cache --repo ./target-repo --state "$STATE_FILE"
+            exit 0
+          fi
+
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force_cn }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+
+          azl-extractor sync-cn \
+            --repo ./target-repo \
+            --state "$STATE_FILE" \
+            --commit-msg-file ./target-repo/.git/commit_msg \
+            $FORCE_FLAG
+
+      - name: Commit and push CN changes
+        working-directory: target-repo
+        run: |
+          if [ -f .git/commit_msg ]; then
+            git config user.name "azl-cn-bot"
+            git config user.email "bot@users.noreply.github.com"
+            git add CN versions/CN.txt versions/CN.svg
+            if ! git diff --cached --quiet; then
+              git commit -F .git/commit_msg
+              git pull --rebase
+              git push
+            else
+              echo "No CN file changes to commit."
+            fi
+          fi
+
+  sync-other-servers:
+    name: Sync EN/JP/KR/TW from Upstream
+    runs-on: ubuntu-latest
+    needs: update-cn
+    if: always() && (github.event_name != 'workflow_dispatch' || github.event.inputs.sync_others != 'false')
+    steps:
+      - name: Decide whether to run upstream sync
+        id: gate
+        run: |
+          MIN=$(date -u +%M)
+          # 手动触发必跑；定时触发每小时在 :45~:59 窗口内跑一次，节省资源
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$MIN" -ge 45 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout target Lua repo
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Sync non-CN folders from AzurLaneTools/AzurLaneLuaScripts
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          git remote add upstream https://github.com/AzurLaneTools/AzurLaneLuaScripts.git || true
+          git fetch upstream main --depth=1
+          git checkout upstream/main -- \
+            EN JP KR TW \
+            versions/EN.txt versions/EN.svg \
+            versions/JP.txt versions/JP.svg \
+            versions/KR.txt versions/KR.svg \
+            versions/TW.txt versions/TW.svg
+          if ! git diff --cached --quiet; then
+            git config user.name "azl-cn-bot"
+            git config user.email "bot@users.noreply.github.com"
+            git commit -m "sync [EN/JP/KR/TW] from upstream AzurLaneLuaScripts"
+            git pull --rebase
+            git push
+          else
+            echo "EN/JP/KR/TW already up to date with upstream."
+          fi

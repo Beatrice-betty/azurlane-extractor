@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "azurlane-extractor"
+version = "0.1.0"
+description = "碧蓝航线国服（CN）热更 Lua 脚本自动提取与增量反编译工具"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "UnityPy>=1.10.18",
+]
+
+[project.scripts]
+azl-extractor = "azl_extractor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+azl_extractor = ["_uabdec.c"]
