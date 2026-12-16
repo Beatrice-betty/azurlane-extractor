@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -31,8 +30,23 @@ def _ensure_ljd() -> None:
     import ljd.lua.writer
     import ljd.tools
 
-    # 兼容 LuaJIT 允许 UTF-8 非 ASCII 字符（>=0x80）作为全局标识符的特性
-    ljd.lua.writer.VALID_IDENTIFIER = re.compile(r"^[A-Za-z_\x80-\uffff][A-Za-z0-9_\x80-\uffff]*$")
+    # 保持表键使用标准 ASCII 标识符规则（与上游输出逐字节对齐），
+    # 仅在全局符号出现非 ASCII 字符（例如策划误打中文引号）时回退为 _G["..."]，避免触发 AssertionError
+    if not getattr(ljd.lua.writer.Visitor, "_azl_patched", False):
+        _orig_visit_table_element = ljd.lua.writer.Visitor.visit_table_element
+
+        def _safe_visit_table_element(self, node):
+            if self._is_global(node) and not self._is_valid_name(node.key):
+                self._skip(node.table)
+                self._write("_G[")
+                self._visit(node.key)
+                self._write("]")
+                return
+            return _orig_visit_table_element(self, node)
+
+        ljd.lua.writer.Visitor.visit_table_element = _safe_visit_table_element
+        ljd.lua.writer.Visitor._azl_patched = True
+
     ljd.tools.set_luajit_version(21)
     _LJD_READY = True
 
