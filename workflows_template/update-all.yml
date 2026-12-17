@@ -1,0 +1,110 @@
+name: Update All Servers Lua Scripts (Self-Hosted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      servers:
+        description: "要更新的区服（ALL 或逗号分隔，例如 CN 或 CN,EN,JP,TW）"
+        required: false
+        default: "ALL"
+        type: string
+      force:
+        description: "忽略缓存强制重新下载并反编译"
+        required: false
+        default: false
+        type: boolean
+      seed_only:
+        description: "仅刷新增量 MD5 缓存（不反编译）"
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    # 每天 UTC 09:15（北京时间 17:15）自动全五服巡检一次；
+    # 既避开高频空跑浪费，也正好覆盖周四 16:00 开服维护；
+    # 平时或开服抢时间可随时点击 Run workflow 或本机直接运行 azl-extractor sync。
+    - cron: "15 9 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-lua-scripts
+  cancel-in-progress: false
+
+jobs:
+  update-all:
+    name: Update Lua Scripts from Official CDNs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target Lua repo
+        uses: actions/checkout@v4
+        with:
+          path: target-repo
+          fetch-depth: 1
+
+      - name: Checkout azurlane-extractor
+        uses: actions/checkout@v4
+        with:
+          repository: Beatrice-betty/azurlane-extractor
+          path: extractor
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install extractor dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ./extractor
+
+      - name: Restore incremental MD5 caches (all 5 servers)
+        uses: actions/cache@v4
+        with:
+          path: cache
+          key: azl-all-state-${{ github.run_id }}
+          restore-keys: |
+            azl-all-state-
+            azl-cn-state-
+
+      - name: Run incremental extraction
+        run: |
+          mkdir -p cache
+          SERVERS="${{ github.event.inputs.servers || 'ALL' }}"
+
+          if [ "${{ github.event.inputs.seed_only }}" = "true" ]; then
+            azl-extractor seed-cache \
+              --server "$SERVERS" \
+              --repo ./target-repo \
+              --state-dir ./cache
+            exit 0
+          fi
+
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+
+          azl-extractor sync \
+            --server "$SERVERS" \
+            --repo ./target-repo \
+            --state-dir ./cache \
+            --commit-msg-file ./target-repo/.git/commit_msg \
+            $FORCE_FLAG
+
+      - name: Commit and push changes
+        working-directory: target-repo
+        run: |
+          if [ -f .git/commit_msg ]; then
+            git config user.name "azl-lua-bot"
+            git config user.email "bot@users.noreply.github.com"
+            git add CN EN JP KR TW versions
+            if ! git diff --cached --quiet; then
+              git commit -F .git/commit_msg
+              git pull --rebase
+              git push
+            else
+              echo "No Lua file changes to commit."
+            fi
+          fi

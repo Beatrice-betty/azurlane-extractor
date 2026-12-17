@@ -14,10 +14,32 @@ from azl_extractor.bc_convert import (
     split_sharecfgdata_protos,
     write_uleb128,
 )
-from azl_extractor.gateway import filter_script_entries, parse_az_version, parse_hashes_csv
+from azl_extractor.gateway import (
+    ALL_SERVERS,
+    filter_script_entries,
+    get_server_config,
+    normalize_server,
+    parse_az_version,
+    parse_hashes_csv,
+)
 
 
 class TestExtractorCore(unittest.TestCase):
+    def test_server_normalization_and_configs(self) -> None:
+        self.assertEqual(normalize_server("cn"), "CN")
+        self.assertEqual(normalize_server("zh-CN"), "CN")
+        self.assertEqual(normalize_server("en-US"), "EN")
+        self.assertEqual(normalize_server("ja-JP"), "JP")
+        self.assertEqual(normalize_server("ko-KR"), "KR")
+        self.assertEqual(normalize_server("zh-TW"), "TW")
+        for srv in ALL_SERVERS:
+            cfg = get_server_config(srv)
+            self.assertEqual(cfg.code, srv)
+            self.assertTrue(cfg.gateways)
+            self.assertTrue(cfg.cdn_bases)
+        with self.assertRaises(ValueError):
+            normalize_server("XX")
+
     def test_parse_az_version(self) -> None:
         self.assertEqual(parse_az_version("$azhash$9$8$166$1f730e90bbef6cef"), "9.8.166")
         with self.assertRaises(ValueError):

@@ -1,4 +1,4 @@
-"""碧蓝航线国服（CN）版本网关探测与 CDN 资源下载模块。"""
+"""碧蓝航线全区服（CN / EN / JP / KR / TW）版本网关探测与 CDN 资源下载模块。"""
 
 from __future__ import annotations
 
@@ -6,18 +6,9 @@ import hashlib
 import re
 import socket
 import time
-import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-CN_GATEWAY_HOSTS = [
-    ("203.107.54.123", 80),
-]
-CN_PROBE_HEX = "000a002a300000083d120130"
-CN_CDN_BASES = [
-    "https://line3-patch-blhx.bilibiligame.net/android/",
-    "https://line1-patch-blhx.bilibiligame.net/android/",
-]
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -25,9 +16,75 @@ USER_AGENT = (
 
 
 @dataclass(frozen=True)
-class GatewayInfo:
-    """国服网关返回的最新版本与清单信息。"""
+class ServerConfig:
+    """单个区服的网关与 CDN 连接配置。"""
 
+    code: str
+    gateways: tuple[tuple[str, int], ...]
+    probe_hex: str
+    cdn_bases: tuple[str, ...]
+
+
+SERVERS: dict[str, ServerConfig] = {
+    "CN": ServerConfig(
+        code="CN",
+        gateways=(
+            ("line1-login-bili-blhx.bilibiligame.net", 80),
+            ("203.107.54.123", 80),
+        ),
+        probe_hex="000a002a300000083d120130",
+        cdn_bases=(
+            "https://line3-patch-blhx.bilibiligame.net/android/",
+            "https://line1-patch-blhx.bilibiligame.net/android/",
+        ),
+    ),
+    "EN": ServerConfig(
+        code="EN",
+        gateways=(("blhxusgate.yo-star.com", 80),),
+        probe_hex="000a002a3000000815120130",
+        cdn_bases=("https://blhxusstatic.yo-star.com/android/",),
+    ),
+    "JP": ServerConfig(
+        code="JP",
+        gateways=(("blhxjploginapi.azurlane.jp", 80),),
+        probe_hex="000a002a3000000815120130",
+        cdn_bases=("https://blhxstatic.yo-star.com/android/",),
+    ),
+    "KR": ServerConfig(
+        code="KR",
+        gateways=(("bl-kr-gate.xdg.com", 80),),
+        probe_hex="000a002a3000000815120130",
+        cdn_bases=("http://blcdn.imtxwy.com/android/",),
+    ),
+    "TW": ServerConfig(
+        code="TW",
+        gateways=(("prod-all-login.azurlane.tw", 10080),),
+        probe_hex="000a002a3000000815120130",
+        cdn_bases=("http://blhxstatic.azurlane.tw/android/",),
+    ),
+}
+
+ALL_SERVERS: tuple[str, ...] = ("CN", "EN", "JP", "KR", "TW")
+
+_SERVER_ALIASES: dict[str, str] = {
+    "cn": "CN",
+    "zh-cn": "CN",
+    "en": "EN",
+    "en-us": "EN",
+    "jp": "JP",
+    "ja-jp": "JP",
+    "kr": "KR",
+    "ko-kr": "KR",
+    "tw": "TW",
+    "zh-tw": "TW",
+}
+
+
+@dataclass(frozen=True)
+class GatewayInfo:
+    """网关返回的最新版本与清单信息。"""
+
+    server: str
     version: str
     az_hash: str
     apk_url: str
@@ -43,6 +100,18 @@ class AssetEntry:
     md5: str
 
 
+def normalize_server(server: str) -> str:
+    """将区服代号或语言别名标准化为 `CN` / `EN` / `JP` / `KR` / `TW`。"""
+    key = server.strip().lower()
+    if key in _SERVER_ALIASES:
+        return _SERVER_ALIASES[key]
+    raise ValueError(f"不支持的服务器代号: {server!r}（支持: {', '.join(ALL_SERVERS)}）")
+
+
+def get_server_config(server: str) -> ServerConfig:
+    return SERVERS[normalize_server(server)]
+
+
 def parse_az_version(az_hash: str) -> str:
     """从 `$azhash$9$8$166$1f730e90bbef6cef` 解析出 `9.8.166`。"""
     m = re.match(r"^\$azhash\$(\d+)\$(\d+)\$(\d+)\$", az_hash)
@@ -51,13 +120,14 @@ def parse_az_version(az_hash: str) -> str:
     return f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
 
 
-def query_cn_gateway(retry: int = 5, timeout: float = 15.0) -> GatewayInfo:
-    """直连国服 TCP 网关，获取当前 APK 链接与全量资源清单哈希。"""
-    payload = bytes.fromhex(CN_PROBE_HEX)
+def query_gateway(server: str = "CN", retry: int = 4, timeout: float = 15.0) -> GatewayInfo:
+    """直连指定区服 TCP 网关，获取当前 APK 链接与全量资源清单哈希。"""
+    cfg = get_server_config(server)
+    payload = bytes.fromhex(cfg.probe_hex)
     last_err: Exception | None = None
 
     for attempt in range(retry):
-        for host, port in CN_GATEWAY_HOSTS:
+        for host, port in cfg.gateways:
             try:
                 with socket.create_connection((host, port), timeout=timeout) as sock:
                     sock.settimeout(timeout)
@@ -80,10 +150,11 @@ def query_cn_gateway(retry: int = 5, timeout: float = 15.0) -> GatewayInfo:
                 hash_matches = re.findall(r"\$([a-z0-9]+)hash([^\"\x00-\x1f]+)", text)
                 hashes = {k: f"${k}hash{v}" for k, v in hash_matches}
                 if "az" not in hashes:
-                    raise RuntimeError(f"网关返回中缺少 az hash（原始长度 {len(raw)}）")
+                    raise RuntimeError(f"[{cfg.code}] 网关返回中缺少 az hash（原始长度 {len(raw)}）")
 
                 az_hash = hashes["az"]
                 return GatewayInfo(
+                    server=cfg.code,
                     version=parse_az_version(az_hash),
                     az_hash=az_hash,
                     apk_url=apks[0] if apks else "",
@@ -94,13 +165,13 @@ def query_cn_gateway(retry: int = 5, timeout: float = 15.0) -> GatewayInfo:
         if attempt + 1 < retry:
             time.sleep(min(2 * (attempt + 1), 6))
 
-    raise RuntimeError(f"查询国服网关失败（重试 {retry} 次）: {last_err}") from last_err
+    raise RuntimeError(f"查询 {cfg.code} 网关失败（重试 {retry} 次）: {last_err}") from last_err
 
 
-def _http_get_bytes(url: str, timeout: float = 60.0, retry: int = 4) -> bytes:
+def _http_get_bytes(url: str, referer: str, timeout: float = 60.0, retry: int = 4) -> bytes:
     headers = {
         "User-Agent": USER_AGENT,
-        "Referer": CN_CDN_BASES[0] + "hash/",
+        "Referer": referer,
     }
     last_err: Exception | None = None
     for attempt in range(retry):
@@ -115,16 +186,17 @@ def _http_get_bytes(url: str, timeout: float = 60.0, retry: int = 4) -> bytes:
     raise RuntimeError(f"下载失败 {url}: {last_err}") from last_err
 
 
-def fetch_cn_hashes_csv(az_hash: str, timeout: float = 45.0) -> str:
-    """下载国服主资源清单 hashes.csv 文本。"""
+def fetch_hashes_csv(server: str, az_hash: str, timeout: float = 45.0) -> str:
+    """下载指定区服的主资源清单 hashes.csv 文本。"""
+    cfg = get_server_config(server)
     last_err: Exception | None = None
-    for base in CN_CDN_BASES:
+    for base in cfg.cdn_bases:
         url = f"{base}hash/{az_hash}"
         try:
-            return _http_get_bytes(url, timeout=timeout).decode("utf-8")
+            return _http_get_bytes(url, referer=base + "hash/", timeout=timeout).decode("utf-8")
         except Exception as exc:
             last_err = exc
-    raise RuntimeError(f"下载 hashes.csv 失败: {last_err}") from last_err
+    raise RuntimeError(f"[{cfg.code}] 下载 hashes.csv 失败: {last_err}") from last_err
 
 
 def parse_hashes_csv(csv_text: str) -> dict[str, AssetEntry]:
@@ -165,19 +237,33 @@ def filter_script_entries(entries: dict[str, AssetEntry], use_scripts64: bool = 
     return selected
 
 
-def download_cn_asset(entry: AssetEntry, timeout: float = 90.0) -> bytes:
-    """从国服 CDN 下载单个资源并校验 MD5。"""
+def download_asset(server: str, entry: AssetEntry, timeout: float = 90.0) -> bytes:
+    """从指定区服 CDN 下载单个资源并校验 MD5。"""
+    cfg = get_server_config(server)
     last_err: Exception | None = None
-    for base in CN_CDN_BASES:
+    for base in cfg.cdn_bases:
         url = f"{base}resource/{entry.md5}"
         try:
-            data = _http_get_bytes(url, timeout=timeout)
+            data = _http_get_bytes(url, referer=base + "hash/", timeout=timeout)
             actual_md5 = hashlib.md5(data).hexdigest()
             if actual_md5.lower() != entry.md5.lower():
                 raise ValueError(
-                    f"MD5 校验失败 ({entry.path}): 期望 {entry.md5}，实际 {actual_md5}"
+                    f"[{cfg.code}] MD5 校验失败 ({entry.path}): 期望 {entry.md5}，实际 {actual_md5}"
                 )
             return data
         except Exception as exc:
             last_err = exc
-    raise RuntimeError(f"下载资源失败 {entry.path} ({entry.md5}): {last_err}") from last_err
+    raise RuntimeError(f"[{cfg.code}] 下载资源失败 {entry.path} ({entry.md5}): {last_err}") from last_err
+
+
+# 向后兼容旧版国服单服接口
+def query_cn_gateway(retry: int = 4, timeout: float = 15.0) -> GatewayInfo:
+    return query_gateway("CN", retry=retry, timeout=timeout)
+
+
+def fetch_cn_hashes_csv(az_hash: str, timeout: float = 45.0) -> str:
+    return fetch_hashes_csv("CN", az_hash, timeout=timeout)
+
+
+def download_cn_asset(entry: AssetEntry, timeout: float = 90.0) -> bytes:
+    return download_asset("CN", entry, timeout=timeout)
