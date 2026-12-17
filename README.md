@@ -40,8 +40,9 @@ uv pip install --python .venv\Scripts\python.exe -e .
 ## GitHub Actions 自动机器人部署
 
 仓库内的 `workflows_template/update-all.yml` 为全五服单任务自动化工作流模板：
-- **每天北京时间 17:15 自动巡检一次全部五服**（无更新时全流程仅约 35～45 秒，绝不高频空跑浪费）；
-- **更新日随时一键手动触发**（`Run workflow` 可指定单服如 `CN` 或 `ALL`），或在本地直接运行 `azl-extractor sync` 供 ALAS 立刻提取活动地图。
+- **周三、周四维护高峰窗口**（北京时间 13:07～21:52）每 **15 分钟**自动巡检全部五服，开服/放包第一时间入库；
+- **其余日期**（周一/二/五/六/日）仅在北京时间 **15:15、16:15、17:15** 各巡检一次，克制不浪费；
+- **随时一键手动触发**（`Run workflow` 可指定单服如 `CN` 或 `ALL`），或在本地直接运行 `azl-extractor sync` 供 ALAS 立刻提取活动地图。
 
 ## 许可证说明
 
